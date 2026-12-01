@@ -3677,7 +3677,8 @@ function renderLeadTable() {
 async function deleteLeadMaster(id, company, consultant) {
   const ok = await showPortalConfirm(`[지사장 관리자 삭제]\n'${company}' (${consultant}) 안건을 영구 삭제하시겠습니까?`); if (!ok) return;
   try {
-    const { error } = await db.from('ta_leads').delete().eq('id', id);
+    let error = null;
+    try { await TAChange.deleteLead(id); } catch (e) { error = e; }
     if (!error) {
       await logActivity('지사장', '삭제', company, id, ['지사장 대시보드에서 영구 삭제']);
       alert('안건이 삭제되었습니다.');
@@ -4325,9 +4326,7 @@ function renderAgentLeadTable(agentName) {
         <td style="max-width:180px;color:var(--muted);font-size:12px;">${escapeHtml(l.memo) || ''}</td>
         <td style="white-space:nowrap;">
           <button type="button" class="small secondary" style="background:#eef1f7;color:#1a2333;margin-right:4px;" onclick="editAgentLead('${l.id}')">수정</button>
-          ${isToday 
-            ? `<button type="button" class="danger" onclick="deleteAgentLead('${l.id}', '${escapeHtml(l.company)}')">삭제</button>` 
-            : `<button type="button" class="small secondary" style="opacity:.45;cursor:not-allowed;" title="신규 등록 당일 건만 직접 삭제 가능합니다." onclick="alert('등록 당일이 지난 안건은 관리자(지사장)만 대시보드에서 삭제할 수 있습니다.')">삭제불가</button>`}
+          <button type="button" class="danger" onclick="deleteAgentLead('${l.id}', '${escapeHtml(l.company)}')">삭제</button>
         </td>
       </tr>
     `;
@@ -4565,19 +4564,18 @@ window.handleAgentModalSubmit = handleAgentModalSubmit;
 
 // 11. 안건 삭제 (전역 윈도우 스코프 등록 보장)
 async function deleteAgentLead(id, company) {
-  const ok = confirm(`'${company}' 안건을 정말 삭제하시겠습니까?`);
+  const ok = confirm(`'${company}' 안건을 정말 삭제하시겠습니까?\n\n삭제는 즉시 적용되며 지사장 승인 후 확정됩니다. (반려 시 안건이 복구됩니다)`);
   if (!ok) return;
 
   const agentName = currentViewMode;
   try {
-    const { error } = await db.from('ta_leads').delete().eq('id', id);
-    if (error) throw error;
+    const res = await TAChange.deleteLead(id);
 
     if (ALL[agentName] && ALL[agentName].leads) {
       ALL[agentName].leads = ALL[agentName].leads.filter(l => l.id !== id);
     }
     await recordActivityLog(agentName, '삭제', company, id, [`서비스제공처명: ${company}`]);
-    showPortalAlert('안건이 삭제되었습니다.');
+    showPortalAlert(TAChange.doneMsg('삭제', res));
     initAgentView(agentName);
   } catch (e) {
     alert('삭제 실패: ' + e.message);
@@ -5916,7 +5914,8 @@ function ta2RenderActions() {
   } else {
     a += `<span style="font-size:12.5px;color:#8a94a6;font-weight:700;align-self:center;">전화번호를 입력하면 바로 전화·연락처 저장을 할 수 있습니다.</span>`;
   }
-  if (isCreatedToday(l)) a += `<button type="button" class="danger" onclick="ta2DeleteFromDetail()">삭제</button>`;
+  if (!l._ref) a += `<button type="button" style="background:#2563eb;color:#fff;" onclick="TAChange.openTransfer('${escapeHtml(l.id)}')">담당자 이관</button>`;
+  if (!l._ref) a += `<button type="button" class="danger" onclick="ta2DeleteFromDetail()">삭제</button>`;
   el('ta2DActions').innerHTML = a;
 }
 
@@ -7294,7 +7293,8 @@ function ta2RenderActions() {
     a += `<button type="button" style="background:#0f2547;color:#fff;" onclick="ta2SaveContact()">연락처 저장</button>`;
   }
   if (l._ref) a += `<button type="button" style="background:#6d28d9;color:#fff;" onclick="ta4OpenRef('${escapeHtml(l.id)}')">소개앱으로 이동하기 ↗</button>`;
-  if (!l._ref && isCreatedToday(l)) a += `<button type="button" class="danger" onclick="ta2DeleteFromDetail()">삭제</button>`;
+  if (!l._ref) a += `<button type="button" style="background:#2563eb;color:#fff;" onclick="TAChange.openTransfer('${escapeHtml(l.id)}')">담당자 이관</button>`;
+  if (!l._ref) a += `<button type="button" class="danger" onclick="ta2DeleteFromDetail()">삭제</button>`;
   el('ta2DActions').innerHTML = a;
 }
 // 주소 정보 (지도 위치에서 자동 입력)
@@ -7387,17 +7387,16 @@ function ta2CloseDetail() { ta4Close('ta2DetailOverlay'); }
 function ta2DeleteFromDetail() {
   const lead = ta2CurLead(); if (!lead) return;
   const id = lead.id, co = lead.company;
-  if (!confirm(`'${co}' 안건을 삭제할까요?`)) return;
+  if (!confirm(`'${co}' 안건을 삭제할까요?\n\n삭제는 즉시 적용되며 지사장 승인 후 확정됩니다. (반려 시 안건이 복구됩니다)`)) return;
   ta4Close('ta2DetailOverlay');
   ta4DeleteLead(id, co);
 }
 async function ta4DeleteLead(id, company) {
   const agentName = currentViewMode;
   try {
-    const { error } = await db.from('ta_leads').delete().eq('id', id); if (error) throw error;
+    const res = await TAChange.deleteLead(id);
     if (ALL[agentName] && ALL[agentName].leads) ALL[agentName].leads = ALL[agentName].leads.filter(l => l.id !== id);
-    try { await recordActivityLog(agentName, '삭제', company, id, [`서비스제공처명: ${company}`]); } catch (e) {}
-    ta3Toast('삭제됨'); ta3Refresh();
+    ta3Toast(TAChange.doneMsg('삭제', res), 3800); ta3Refresh();
   } catch (e) { ta3Toast('삭제 실패: ' + (e.message || e), 3500); }
 }
 function ta2Tab(t) {
@@ -9145,16 +9144,14 @@ function ta4PsAdminRender() {
 }
 async function ta4PsReassign(id, who) {
   try {
-    const { error } = await db.from('ta_leads').update({ consultant: who, updated_at: new Date().toISOString() }).eq('id', id); if (error) throw error;
-    try { await db.from('ta_contacts').update({ consultant: who }).eq('lead_id', id); } catch (x) {}
-    try { await db.from('ta_places').update({ consultant: who }).eq('lead_id', id); } catch (x) {}
-    try { const { data: zr } = await db.from('ta_leads').select('zone').eq('id', id).limit(1); const zc = zr && zr[0] && zr[0].zone ? ZoneAssign.consultantOf(zr[0].zone) : null; await db.from('ta_leads').update({ auto_assigned: !!zc && zc === who }).eq('id', id); } catch (x) {}
+    const res = await TAChange.transferLead(id, who);
+    try { ta3Toast(TAChange.doneMsg(who + ' 컨설턴트에게 이관', res), 3800); } catch (x) {}
     await loadAllFromSupabase(); try { render(); } catch (x) {} ta4PsAdminRender();
   } catch (e) { alert('변경 실패: ' + (e.message || e)); ta4PsAdminRender(); }
 }
 async function ta4PsDel(id) {
-  if (!confirm('이 가망고객 안건을 삭제할까요? (컨설턴트의 안건 목록에서도 삭제됩니다)')) return;
-  try { const { error } = await db.from('ta_leads').delete().eq('id', id); if (error) throw error; await loadAllFromSupabase(); try { render(); } catch (x) {} ta4PsAdminRender(); } catch (e) { alert('삭제 실패: ' + (e.message || e)); }
+  if (!confirm('이 가망고객 안건을 삭제할까요? (컨설턴트의 안건 목록에서도 삭제되며, 지사장 승인 후 확정됩니다. 반려 시 복구)')) return;
+  try { const res = await TAChange.deleteLead(id); try { ta3Toast(TAChange.doneMsg('삭제', res), 3800); } catch (x) {} await loadAllFromSupabase(); try { render(); } catch (x) {} ta4PsAdminRender(); } catch (e) { alert('삭제 실패: ' + (e.message || e)); }
 }
 function ta4PsOpenInput() { ta4PsBuildOv(); try { ZoneAssign.load(db); } catch (x) {} el('ta4PsText').value = ''; TA4.psDraft = []; ta4PsDraftRender(); el('ta4PsOv').style.display = 'flex'; const fb = el('ta4PsFab'); if (fb) fb.style.display = 'none'; }
 function ta4PsCloseInput() { el('ta4PsOv').style.display = 'none'; const fb = el('ta4PsFab'); if (fb) fb.style.display = ''; }
@@ -10513,6 +10510,6 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('mess
   <div class="hint">음성 인식 중입니다 · 화면을 터치하면 완료됩니다</div>
 </div>
 <div class="ta3-toast" id="ta3Toast"></div>
-
+<script src="change-approval.js"></script>
 </body>
 </html>
